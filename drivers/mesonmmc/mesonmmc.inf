@@ -1,0 +1,53 @@
+;
+; mesonmmc.inf - Read-only-first Storport miniport for Amlogic SM1 sd_emmc_c (eMMC).
+; Binds ACPI\AML0001 (MMC0 @ 0xFFE07000, GSIV 223 in NX3 DSDT).
+;
+; SPDX-License-Identifier: BSD-2-Clause-Patent
+;
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = SCSIAdapter
+ClassGuid   = {4D36E97B-E325-11CE-BFC1-08002BE10318}
+Provider    = %ProviderName%
+DriverVer   = ; set by stampinf during build
+CatalogFile = mesonmmc.cat
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+mesonmmc.sys = 1
+
+[Manufacturer]
+%ProviderName% = Standard,NTARM64.10.0...16299
+
+[Standard.NTARM64.10.0...16299]
+%DeviceDesc% = MesonMmc_Inst,ACPI\AML0001
+
+[MesonMmc_Inst.NT]
+CopyFiles = MesonMmc_CopyFiles
+
+[MesonMmc_CopyFiles]
+mesonmmc.sys
+
+[MesonMmc_Inst.NT.Services]
+AddService = mesonmmc,0x00000002,MesonMmc_Service
+
+[MesonMmc_Service]
+DisplayName    = %SvcDesc%
+ServiceType    = 1 ; SERVICE_KERNEL_DRIVER
+StartType      = 3 ; SERVICE_DEMAND_START (change to 0 later for boot-from-eMMC)
+ErrorControl   = 1 ; SERVICE_ERROR_NORMAL
+ServiceBinary  = %13%\mesonmmc.sys
+LoadOrderGroup = SCSI Miniport
+
+[Strings]
+ProviderName = "nx3-woa"
+DiskName     = "Amlogic Meson eMMC Driver"
+DeviceDesc   = "Amlogic Meson SM1 eMMC Controller (RO)"
+SvcDesc      = "Amlogic Meson SM1 eMMC Storport Miniport"

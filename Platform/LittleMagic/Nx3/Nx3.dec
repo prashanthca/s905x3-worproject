@@ -1,0 +1,12 @@
+## @file
+#  Little Magic NX3 (Amlogic S905X3 / SM1) platform package.
+#
+#  Copyright (c) 2026, Gus Bourg. All rights reserved.<BR>
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  DEC_SPECIFICATION              = 0x0001001B
+  PACKAGE_NAME                   = LittleMagicNx3
+  PACKAGE_GUID                   = 6e21a845-3c90-4b7d-8f12-5d4e9a7b0c11
+  PACKAGE_VERSION                = 0.1

@@ -1,0 +1,69 @@
+// Minimal SM1 (S905X3) DTB for NX3 UEFI Shell bring-up.
+// Node is named "memory" (no @0) to match PrePi/FdtParser.c.
+/dts-v1/;
+
+/ {
+	compatible = "littlemagic,nx3", "amlogic,sm1";
+	model = "Little Magic NX3 (S905X3)";
+	#address-cells = <2>;
+	#size-cells = <2>;
+
+	memory {
+		device_type = "memory";
+		reg = <0x0 0x00000000 0x0 0xf0000000>;
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		secmon@5000000 {
+			reg = <0x0 0x05000000 0x0 0x00300000>;
+			no-map;
+		};
+
+		secmon@5300000 {
+			reg = <0x0 0x05300000 0x0 0x02000000>;
+			no-map;
+		};
+	};
+
+	cpus {
+		#address-cells = <2>;
+		#size-cells = <0>;
+
+		cpu@0 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a55";
+			reg = <0x0 0x0>;
+			enable-method = "psci";
+		};
+
+		cpu@1 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a55";
+			reg = <0x0 0x1>;
+			enable-method = "psci";
+		};
+
+		cpu@2 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a55";
+			reg = <0x0 0x2>;
+			enable-method = "psci";
+		};
+
+		cpu@3 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a55";
+			reg = <0x0 0x3>;
+			enable-method = "psci";
+		};
+	};
+
+	psci {
+		compatible = "arm,psci-1.0", "arm,psci-0.2";
+		method = "smc";
+	};
+};

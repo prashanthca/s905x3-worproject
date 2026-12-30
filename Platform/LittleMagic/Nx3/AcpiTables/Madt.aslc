@@ -1,0 +1,72 @@
+/** @file
+  GICv2 and 4x Cortex-A55 processor interfaces for Little Magic NX3 (SM1).
+
+  MPIDRs verified against nx3_dump/live_dt.dts: 0x000, 0x001, 0x002, 0x003.
+
+  Copyright (c) 2026, Gus Bourg. All rights reserved.<BR>
+  SPDX-License-Identifier: BSD-2-Clause-Patent
+**/
+
+#include "AcpiTables.h"
+
+#pragma pack (1)
+
+typedef struct {
+  EFI_ACPI_6_6_MULTIPLE_APIC_DESCRIPTION_TABLE_HEADER  Header;
+  EFI_ACPI_6_6_GIC_STRUCTURE                           CpuInterfaces[4];
+  EFI_ACPI_6_6_GIC_DISTRIBUTOR_STRUCTURE               Distributor;
+} NX3_MADT;
+
+#pragma pack ()
+
+#define NX3_GICC(Uid, Mpidr) {               \
+  EFI_ACPI_6_6_GIC,                          \
+  sizeof (EFI_ACPI_6_6_GIC_STRUCTURE),       \
+  0,                                         \
+  Uid,                                       \
+  Uid,                                       \
+  EFI_ACPI_6_6_GIC_ENABLED,                  \
+  0,                                         \
+  0,                                         \
+  0,                                         \
+  NX3_GIC_CPU_INTERFACE_BASE,                \
+  NX3_GIC_VIRTUAL_BASE,                      \
+  NX3_GIC_HYPERVISOR_BASE,                   \
+  NX3_GIC_MAINTENANCE_GSIV,                  \
+  0,                                         \
+  Mpidr,                                     \
+  0,                                         \
+  0,                                         \
+  0,                                         \
+  0                                          \
+}
+
+STATIC NX3_MADT Madt = {
+  {
+    NX3_ACPI_HEADER (
+      EFI_ACPI_6_6_MULTIPLE_APIC_DESCRIPTION_TABLE_SIGNATURE,
+      NX3_MADT,
+      EFI_ACPI_6_6_MULTIPLE_APIC_DESCRIPTION_TABLE_REVISION
+      ),
+    0,
+    0
+  },
+  {
+    NX3_GICC (0, 0x000),
+    NX3_GICC (1, 0x001),
+    NX3_GICC (2, 0x002),
+    NX3_GICC (3, 0x003)
+  },
+  {
+    EFI_ACPI_6_6_GICD,
+    sizeof (EFI_ACPI_6_6_GIC_DISTRIBUTOR_STRUCTURE),
+    0,
+    0,
+    NX3_GIC_DISTRIBUTOR_BASE,
+    0,
+    EFI_ACPI_6_6_GIC_V2,
+    { 0, 0, 0 }
+  }
+};
+
+VOID *CONST ReferenceAcpiTable = &Madt;

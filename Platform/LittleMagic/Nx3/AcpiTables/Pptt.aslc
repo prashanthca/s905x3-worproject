@@ -1,0 +1,164 @@
+/** @file
+  Processor and cache topology for Little Magic NX3 (4x Cortex-A55 / SM1).
+
+  One package, one cluster, 4 identical Cortex-A55 cores with private
+  32 KiB L1I / 32 KiB L1D and a shared 512 KiB L2/LLC.
+  (Cache geometry should be double-checked against CLIDR_EL1/CCSIDR_EL1
+  on the board once convenient.)
+
+  Copyright (c) 2026, Gus Bourg. All rights reserved.<BR>
+  SPDX-License-Identifier: BSD-2-Clause-Patent
+**/
+
+#include "AcpiTables.h"
+
+#define FIELD_OFFSET(Type, Field)  __builtin_offsetof (Type, Field)
+
+#pragma pack (1)
+
+typedef struct {
+  EFI_ACPI_6_6_PPTT_STRUCTURE_PROCESSOR    Processor;
+  UINT32                                   PrivateResources[1];
+} NX3_PPTT_CLUSTER;
+
+typedef struct {
+  EFI_ACPI_6_6_PPTT_STRUCTURE_PROCESSOR    Processor;
+  UINT32                                   PrivateResources[2];
+} NX3_PPTT_CORE;
+
+typedef struct {
+  EFI_ACPI_6_6_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE_HEADER    Header;
+  EFI_ACPI_6_6_PPTT_STRUCTURE_PROCESSOR                      Package;
+  NX3_PPTT_CLUSTER                                           Cluster0;
+  NX3_PPTT_CORE                                              Cores[4];
+  EFI_ACPI_6_6_PPTT_STRUCTURE_CACHE                          Cluster0L2;
+  EFI_ACPI_6_6_PPTT_STRUCTURE_CACHE                          CoreL1[8];
+} NX3_PPTT;
+
+#pragma pack ()
+
+#define NX3_PPTT_PROCESSOR_FLAGS(Physical, IdValid, Leaf, Identical) \
+  { Physical, IdValid, 0, Leaf, Identical, 0 }
+
+#define NX3_PPTT_PROCESSOR_NODE(Length, Flags, Parent, Id, Resources) { \
+  EFI_ACPI_6_6_PPTT_TYPE_PROCESSOR,                                     \
+  Length,                                                               \
+  { 0, 0 },                                                             \
+  Flags,                                                                \
+  Parent,                                                               \
+  Id,                                                                   \
+  Resources                                                             \
+}
+
+#define NX3_PPTT_CACHE(                                                 \
+          Size, Sets, Ways, Allocation, Type, Policy, Line, Id          \
+          ) {                                                           \
+  EFI_ACPI_6_6_PPTT_TYPE_CACHE,                                         \
+  sizeof (EFI_ACPI_6_6_PPTT_STRUCTURE_CACHE),                           \
+  { 0, 0 },                                                             \
+  { 1, 1, 1, 1, 1, 1, 1, 1, 0 },                                        \
+  0,                                                                    \
+  Size,                                                                 \
+  Sets,                                                                 \
+  Ways,                                                                 \
+  { Allocation, Type, Policy, 0 },                                      \
+  Line,                                                                 \
+  Id                                                                    \
+}
+
+#define NX3_L1I_CACHE(Id) \
+  NX3_PPTT_CACHE (                                               \
+    SIZE_32KB,                                                   \
+    128,                                                         \
+    4,                                                           \
+    EFI_ACPI_6_6_CACHE_ATTRIBUTES_ALLOCATION_READ,               \
+    EFI_ACPI_6_6_CACHE_ATTRIBUTES_CACHE_TYPE_INSTRUCTION,        \
+    EFI_ACPI_6_6_CACHE_ATTRIBUTES_WRITE_POLICY_WRITE_BACK,       \
+    64,                                                          \
+    Id                                                           \
+    )
+
+#define NX3_L1D_CACHE(Id) \
+  NX3_PPTT_CACHE (                                               \
+    SIZE_32KB,                                                   \
+    128,                                                         \
+    4,                                                           \
+    EFI_ACPI_6_6_CACHE_ATTRIBUTES_ALLOCATION_READ_WRITE,         \
+    EFI_ACPI_6_6_CACHE_ATTRIBUTES_CACHE_TYPE_DATA,               \
+    EFI_ACPI_6_6_CACHE_ATTRIBUTES_WRITE_POLICY_WRITE_BACK,       \
+    64,                                                          \
+    Id                                                           \
+    )
+
+#define NX3_L2_CACHE(Id) \
+  NX3_PPTT_CACHE (                                               \
+    SIZE_512KB,                                                  \
+    512,                                                         \
+    16,                                                          \
+    EFI_ACPI_6_6_CACHE_ATTRIBUTES_ALLOCATION_READ_WRITE,         \
+    EFI_ACPI_6_6_CACHE_ATTRIBUTES_CACHE_TYPE_UNIFIED,            \
+    EFI_ACPI_6_6_CACHE_ATTRIBUTES_WRITE_POLICY_WRITE_BACK,       \
+    64,                                                          \
+    Id                                                           \
+    )
+
+#define NX3_CORE_L1_OFFSET(Index) \
+  (FIELD_OFFSET (NX3_PPTT, CoreL1) + \
+   ((Index) * sizeof (EFI_ACPI_6_6_PPTT_STRUCTURE_CACHE)))
+
+#define NX3_CORE_NODE(Id, CacheIndex) {                                  \
+  NX3_PPTT_PROCESSOR_NODE (                                              \
+    sizeof (NX3_PPTT_CORE),                                              \
+    NX3_PPTT_PROCESSOR_FLAGS (0, 1, 1, 0),                               \
+    FIELD_OFFSET (NX3_PPTT, Cluster0),                                   \
+    Id,                                                                  \
+    2                                                                    \
+    ),                                                                   \
+  { NX3_CORE_L1_OFFSET (CacheIndex), NX3_CORE_L1_OFFSET ((CacheIndex) + 1) } \
+}
+
+STATIC NX3_PPTT Pptt = {
+  {
+    NX3_ACPI_HEADER (
+      EFI_ACPI_6_6_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE_STRUCTURE_SIGNATURE,
+      NX3_PPTT,
+      EFI_ACPI_6_6_PROCESSOR_PROPERTIES_TOPOLOGY_TABLE_REVISION
+      )
+  },
+  NX3_PPTT_PROCESSOR_NODE (
+    sizeof (EFI_ACPI_6_6_PPTT_STRUCTURE_PROCESSOR),
+    NX3_PPTT_PROCESSOR_FLAGS (1, 0, 0, 0),
+    0,
+    0,
+    0
+    ),
+  {
+    NX3_PPTT_PROCESSOR_NODE (
+      sizeof (NX3_PPTT_CLUSTER),
+      NX3_PPTT_PROCESSOR_FLAGS (0, 0, 0, 1),
+      FIELD_OFFSET (NX3_PPTT, Package),
+      0,
+      1
+      ),
+    { FIELD_OFFSET (NX3_PPTT, Cluster0L2) }
+  },
+  {
+    NX3_CORE_NODE (0, 0),
+    NX3_CORE_NODE (1, 2),
+    NX3_CORE_NODE (2, 4),
+    NX3_CORE_NODE (3, 6)
+  },
+  NX3_L2_CACHE (1),
+  {
+    NX3_L1I_CACHE (2),
+    NX3_L1D_CACHE (3),
+    NX3_L1I_CACHE (4),
+    NX3_L1D_CACHE (5),
+    NX3_L1I_CACHE (6),
+    NX3_L1D_CACHE (7),
+    NX3_L1I_CACHE (8),
+    NX3_L1D_CACHE (9)
+  }
+};
+
+VOID *CONST ReferenceAcpiTable = &Pptt;

@@ -1,0 +1,23 @@
+# External upstream reference checkouts (re-clone as needed)
+upstream/
+third_party/
+
+# Board-specific hardware dumps (contains MAC address, factory DTB, logs)
+nx3_dump/
+
+# Build outputs & temporary files
+out/
+build/
+pkg/
+__pycache__/
+*.pyc
+*.pfx
+*.cer
+*.key
+screens/
+# OS / editor clutter
+.DS_Store
+*.swp
+
+# Local notes and markdown docs
+*.md

@@ -1,0 +1,139 @@
+name: Build Windows ARM64 Drivers
+
+# Modeled after gahingwoo/wddm-mali/.github/workflows/ci.yml:
+# builds kernel-mode ARM64 WDK drivers on windows-2022 and test-signs them
+# (target system must run with `bcdedit /set testsigning on`).
+on:
+  workflow_dispatch:
+    inputs:
+      driver:
+        description: Driver directory under drivers/ to build (or 'all')
+        required: true
+        default: all
+        type: string
+  push:
+    paths:
+      - 'drivers/**'
+      - '.github/workflows/build-drivers.yml'
+
+permissions:
+  contents: read
+
+env:
+  WDK_VERSION: '10.0.26100.0'
+
+jobs:
+  discover:
+    runs-on: ubuntu-latest
+    outputs:
+      drivers: ${{ steps.list.outputs.drivers }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: list
+        shell: bash
+        run: |
+          req="${{ inputs.driver || 'all' }}"
+          if [[ ! -d drivers ]]; then
+            echo 'drivers=[]' >> "${GITHUB_OUTPUT}"
+            echo "::notice::No drivers/ directory yet; see PORTING_PLAN.md for mesonmmc and maliwddm porting steps."
+            exit 0
+          fi
+          if [[ "${req}" != "all" ]]; then
+            if [[ -f "drivers/${req}/${req}.vcxproj" ]]; then
+              echo "drivers=[\"${req}\"]" >> "${GITHUB_OUTPUT}"
+            else
+              echo "drivers=[]" >> "${GITHUB_OUTPUT}"
+              echo "::warning::drivers/${req}/${req}.vcxproj not found."
+            fi
+            exit 0
+          fi
+          json=$(find drivers -mindepth 2 -maxdepth 2 -name '*.vcxproj' \
+            | sed -E 's|^drivers/([^/]+)/.*|\1|' \
+            | sort -u \
+            | python3 -c 'import json,sys; print(json.dumps([l.strip() for l in sys.stdin if l.strip()]))')
+          echo "drivers=${json}" >> "${GITHUB_OUTPUT}"
+          echo "Discovered drivers: ${json}"
+
+  build:
+    name: ${{ matrix.driver }} (ARM64, test-signed)
+    needs: discover
+    if: needs.discover.outputs.drivers != '[]'
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        driver: ${{ fromJson(needs.discover.outputs.drivers) }}
+    env:
+      DRV: ${{ matrix.driver }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up MSBuild
+        uses: microsoft/setup-msbuild@v2
+        with:
+          msbuild-architecture: x64
+
+      - name: Build driver (ARM64 Release)
+        shell: pwsh
+        run: |
+          $extra = @()
+          if ($env:DRV -eq 'maliwddm') { $extra += '/p:EnableInf2cat=false' }
+          msbuild "drivers\$env:DRV\$env:DRV.vcxproj" `
+            /p:Configuration=Release /p:Platform=ARM64 `
+            /p:WindowsTargetPlatformVersion=$env:WDK_VERSION `
+            /p:SignMode=Off @extra /m /nologo /v:minimal
+          if ($LASTEXITCODE -ne 0) { throw "msbuild failed for $env:DRV" }
+
+      - name: Verify INF and test-sign
+        shell: pwsh
+        run: |
+          $out = "pkg\$env:DRV"
+          New-Item -ItemType Directory -Force -Path $out, "pkg\symbols" | Out-Null
+          Get-ChildItem "drivers\$env:DRV" -Recurse -Include "$env:DRV.sys","$env:DRV.inf" |
+            Where-Object { $_.FullName -match '\\ARM64\\Release\\' } |
+            Copy-Item -Destination $out -Force
+          if (-not (Test-Path "$out\$env:DRV.sys")) { throw "no $env:DRV.sys produced" }
+          Get-ChildItem "drivers\$env:DRV" -Recurse -Include "$env:DRV.pdb" |
+            Where-Object { $_.FullName -match '\\ARM64\\Release\\' } |
+            Copy-Item -Destination "pkg\symbols" -Force
+
+          $kits = 'C:\Program Files (x86)\Windows Kits\10'
+          $st   = Join-Path $kits "bin\$env:WDK_VERSION\x86\signtool.exe"
+          $i2c  = Join-Path $kits "bin\$env:WDK_VERSION\x86\inf2cat.exe"
+          $iv   = (Get-ChildItem $kits -Recurse -Filter infverif.exe -ErrorAction SilentlyContinue |
+                    Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1).FullName
+          if ($iv) {
+            & $iv /v "$out\$env:DRV.inf"
+            if ($LASTEXITCODE) { throw "infverif failed: $LASTEXITCODE" }
+          }
+
+          $pw = [Guid]::NewGuid().ToString('N')
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert `
+            -Subject 'CN=nx3-woa test signing' `
+            -CertStoreLocation Cert:\CurrentUser\My `
+            -HashAlgorithm SHA256 `
+            -NotBefore (Get-Date).AddDays(-1) `
+            -NotAfter (Get-Date).AddYears(5)
+          $pfx = Join-Path $env:RUNNER_TEMP 'nx3-test.pfx'
+          Export-PfxCertificate -Cert $cert -FilePath $pfx `
+            -Password (ConvertTo-SecureString $pw -Force -AsPlainText) | Out-Null
+
+          if ($env:DRV -eq 'maliwddm') {
+            # Catalog is generated once the Mesa Panfrost UMD DLL is staged next to the INF.
+            & $st sign /fd sha256 /f $pfx /p $pw "$out\$env:DRV.sys"
+          } else {
+            & $i2c /driver:"$((Resolve-Path $out).Path)" /os:10_RS3_ARM64
+            if ($LASTEXITCODE) { throw "inf2cat failed: $LASTEXITCODE" }
+            & $st sign /fd sha256 /f $pfx /p $pw "$out\$env:DRV.sys" "$out\$env:DRV.cat"
+          }
+          if ($LASTEXITCODE) { throw "signtool failed: $LASTEXITCODE" }
+          Export-Certificate -Cert $cert -FilePath "$out\nx3-test.cer" -Type CERT | Out-Null
+          Remove-Item -Force $pfx
+          Get-ChildItem $out | Format-Table Name, Length
+
+      - name: Upload driver artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nx3-${{ matrix.driver }}-arm64
+          path: pkg/
+          if-no-files-found: error

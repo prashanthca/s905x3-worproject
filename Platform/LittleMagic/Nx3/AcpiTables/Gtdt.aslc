@@ -1,0 +1,36 @@
+/** @file
+  Arm architected timer description for Little Magic NX3 (S905X3 / SM1).
+
+  Copyright (c) 2026, Gus Bourg. All rights reserved.<BR>
+  SPDX-License-Identifier: BSD-2-Clause-Patent
+**/
+
+#include "AcpiTables.h"
+
+#define NX3_GTDT_TIMER_FLAGS \
+  EFI_ACPI_6_6_GTDT_TIMER_FLAG_TIMER_INTERRUPT_POLARITY
+
+STATIC EFI_ACPI_6_6_GENERIC_TIMER_DESCRIPTION_TABLE Gtdt = {
+  NX3_ACPI_HEADER (
+    EFI_ACPI_6_6_GENERIC_TIMER_DESCRIPTION_TABLE_SIGNATURE,
+    EFI_ACPI_6_6_GENERIC_TIMER_DESCRIPTION_TABLE,
+    EFI_ACPI_6_6_GENERIC_TIMER_DESCRIPTION_TABLE_REVISION
+    ),
+  MAX_UINT64,                         // CntControlBasePhysicalAddress
+  0,                                  // Reserved
+  NX3_TIMER_SECURE_GSIV,
+  NX3_GTDT_TIMER_FLAGS,
+  NX3_TIMER_NON_SECURE_GSIV,
+  NX3_GTDT_TIMER_FLAGS,
+  NX3_TIMER_VIRTUAL_GSIV,
+  NX3_GTDT_TIMER_FLAGS,
+  NX3_TIMER_HYPERVISOR_GSIV,
+  NX3_GTDT_TIMER_FLAGS,
+  MAX_UINT64,                         // CntReadBasePhysicalAddress
+  0,                                  // PlatformTimerCount
+  0,                                  // PlatformTimerOffset
+  0,                                  // VirtualPL2TimerGSIV
+  0                                   // VirtualPL2TimerFlags
+};
+
+VOID *CONST ReferenceAcpiTable = &Gtdt;

@@ -1,0 +1,142 @@
+name: Build EDK2 (NX3 / S905X3)
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: EDK2 build target
+        required: true
+        default: RELEASE
+        type: choice
+        options:
+          - RELEASE
+          - DEBUG
+      platform_dsc:
+        description: Platform DSC path relative to repo root
+        required: false
+        default: Platform/LittleMagic/Nx3/Nx3.dsc
+        type: string
+  push:
+    paths:
+      - 'Platform/**'
+      - 'Silicon/**'
+      - 'patches/firmware/**'
+      - 'scripts/build-edk2.sh'
+      - '.github/workflows/build-edk2.yml'
+
+permissions:
+  contents: read
+
+env:
+  EDK2_REPO: https://github.com/tianocore/edk2.git
+  EDK2_COMMIT: b03a21a63e3bd001f52c527e5a57feddb53a690b
+  EDK2_PLATFORMS_REPO: https://github.com/tianocore/edk2-platforms.git
+  EDK2_PLATFORMS_COMMIT: ae058185e12591a9a49e5895e90ca52936851973
+
+jobs:
+  build:
+    name: Build ${{ inputs.target || 'RELEASE' }} UEFI FD
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            acpica-tools \
+            build-essential \
+            device-tree-compiler \
+            gcc-aarch64-linux-gnu \
+            git \
+            python3 \
+            u-boot-tools \
+            uuid-dev
+
+      - name: Check platform DSC exists
+        id: check
+        run: |
+          DSC="${{ inputs.platform_dsc || 'Platform/LittleMagic/Nx3/Nx3.dsc' }}"
+          if [[ -f "${DSC}" ]]; then
+            echo "ready=true" >> "${GITHUB_OUTPUT}"
+            echo "dsc=${DSC}" >> "${GITHUB_OUTPUT}"
+          else
+            echo "ready=false" >> "${GITHUB_OUTPUT}"
+            echo "::notice::${DSC} not yet present; create the NX3 EDK2 platform tree (see PORTING_PLAN.md) before running this workflow."
+          fi
+
+      - name: Fetch pinned EDK2 and edk2-platforms
+        if: steps.check.outputs.ready == 'true'
+        run: |
+          mkdir -p third_party
+          git init third_party/edk2
+          git -C third_party/edk2 remote add origin "${EDK2_REPO}"
+          git -C third_party/edk2 fetch --depth 1 origin "${EDK2_COMMIT}"
+          git -C third_party/edk2 checkout --detach FETCH_HEAD
+          git -C third_party/edk2 submodule update --init --recursive --depth 1
+
+          git init third_party/edk2-platforms
+          git -C third_party/edk2-platforms remote add origin "${EDK2_PLATFORMS_REPO}"
+          git -C third_party/edk2-platforms fetch --depth 1 origin "${EDK2_PLATFORMS_COMMIT}"
+          git -C third_party/edk2-platforms checkout --detach FETCH_HEAD
+
+      - name: Apply firmware patches (if present)
+        if: steps.check.outputs.ready == 'true'
+        run: |
+          if compgen -G "patches/firmware/edk2/*.patch" > /dev/null; then
+            for p in patches/firmware/edk2/*.patch; do
+              git -C third_party/edk2 apply --ignore-space-change "${p}"
+            done
+          fi
+          if compgen -G "patches/firmware/edk2-platforms/*.patch" > /dev/null; then
+            for p in patches/firmware/edk2-platforms/*.patch; do
+              git -C third_party/edk2-platforms apply --ignore-space-change "${p}"
+            done
+          fi
+
+      - name: Build EDK2 BaseTools & NX3 firmware
+        if: steps.check.outputs.ready == 'true'
+        env:
+          TARGET: ${{ inputs.target || 'RELEASE' }}
+          DSC: ${{ steps.check.outputs.dsc }}
+        run: |
+          set -euo pipefail
+          if [[ -x scripts/build-edk2.sh ]]; then
+            ./scripts/build-edk2.sh "${TARGET}"
+          else
+            export WORKSPACE="${PWD}/third_party/edk2"
+            export PACKAGES_PATH="${PWD}:${PWD}/third_party/edk2:${PWD}/third_party:${PWD}/third_party/edk2-platforms"
+            export GCC_AARCH64_PREFIX=aarch64-linux-gnu-
+            make -C "${WORKSPACE}/BaseTools" -j"$(nproc)"
+            set +u
+            source "${WORKSPACE}/edksetup.sh" BaseTools
+            set -u
+            build \
+              -a AARCH64 \
+              -t GCC \
+              -b "${TARGET}" \
+              -p "${DSC}" \
+              -n "$(nproc)"
+          fi
+
+      - name: Wrap s905_autoscript (if source script present)
+        if: steps.check.outputs.ready == 'true'
+        run: |
+          mkdir -p out/artifacts
+          find third_party/edk2/Build out -maxdepth 5 -name '*_EFI.fd' -exec cp {} out/artifacts/ \; 2>/dev/null || true
+          if [[ -f boot/s905_autoscript.cmd ]]; then
+            mkimage -A arm64 -O linux -T script -C none \
+              -a 0 -e 0 -n "NX3 EDK2 chainload" \
+              -d boot/s905_autoscript.cmd out/artifacts/s905_autoscript
+          fi
+          sha256sum out/artifacts/* > out/artifacts/SHA256SUMS
+          cat out/artifacts/SHA256SUMS
+
+      - name: Upload EDK2 artifacts
+        if: steps.check.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: nx3-edk2-${{ inputs.target || 'RELEASE' }}
+          path: out/artifacts/
+          if-no-files-found: error

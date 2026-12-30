@@ -1,0 +1,23 @@
+## @file
+#  Minimal RealTimeClockLib stub for Little Magic NX3.
+#
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 1.30
+  BASE_NAME                      = Nx3RealTimeClockLib
+  FILE_GUID                      = 7d3f90b1-2c4e-4a86-9f15-3b8d2e6c0a44
+  MODULE_TYPE                    = BASE
+  VERSION_STRING                 = 1.0
+  LIBRARY_CLASS                  = RealTimeClockLib
+
+[Sources]
+  Nx3RealTimeClockLib.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  EmbeddedPkg/EmbeddedPkg.dec
+
+[LibraryClasses]
+  BaseMemoryLib

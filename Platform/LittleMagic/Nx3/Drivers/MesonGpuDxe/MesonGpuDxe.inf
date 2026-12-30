@@ -1,0 +1,31 @@
+#
+#  Little Magic NX3 Meson SM1 Mali-G31 MP2 power-on.
+#
+#  Copyright (c) 2026, Gus Bourg. All rights reserved.<BR>
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+#
+
+[Defines]
+  INF_VERSION                    = 0x0001001B
+  BASE_NAME                      = MesonGpuDxe
+  FILE_GUID                      = 4e9d1a7c-3b28-4f61-9a14-7093b8c2e501
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = MesonGpuDxeEntryPoint
+
+[Sources]
+  MesonGpuDxe.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  Silicon/Amlogic/MesonSm1/MesonSm1.dec
+
+[LibraryClasses]
+  ArmLib
+  DebugLib
+  IoLib
+  TimerLib
+  UefiDriverEntryPoint
+
+[Depex]
+  TRUE

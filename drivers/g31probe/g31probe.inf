@@ -1,0 +1,58 @@
+;
+; g31probe.inf - Milestone M1: run one WRITE_VALUE job on the NX3 Mali-G31 MP2.
+; Binds ACPI\AML7093 (GPU0 in Platform/LittleMagic/Nx3/AcpiTables/Dsdt.asl).
+;
+; SPDX-License-Identifier: GPL-2.0
+;
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4D36E97D-E325-11CE-BFC1-08002BE10318}
+Provider    = %ProviderName%
+DriverVer   = ; set by stampinf during build
+CatalogFile = g31probe.cat
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+g31probe.sys = 1
+
+[Manufacturer]
+%ProviderName% = Standard,NTARM64.10.0...16299
+
+[Standard.NTARM64.10.0...16299]
+%G31.DeviceDesc% = G31_Inst,ACPI\AML7093
+
+[G31_Inst.NT]
+CopyFiles = G31_CopyFiles
+
+[G31_CopyFiles]
+g31probe.sys
+
+[G31_Inst.NT.Services]
+AddService = g31probe,0x00000002,G31_Service
+
+[G31_Service]
+DisplayName   = %G31.SvcDesc%
+ServiceType   = 1 ; SERVICE_KERNEL_DRIVER
+StartType     = 3 ; SERVICE_DEMAND_START
+ErrorControl  = 1 ; SERVICE_ERROR_NORMAL
+ServiceBinary = %13%\g31probe.sys
+
+[G31_Inst.NT.Wdf]
+KmdfService = g31probe, G31_wdfsect
+
+[G31_wdfsect]
+KmdfLibraryVersion = 1.33
+
+[Strings]
+ProviderName   = "nx3-woa"
+DiskName       = "Mali-G31 MP2 probe"
+G31.DeviceDesc = "Arm Mali-G31 MP2 (M1 probe)"
+G31.SvcDesc    = "Arm Mali-G31 MP2 M1 probe"

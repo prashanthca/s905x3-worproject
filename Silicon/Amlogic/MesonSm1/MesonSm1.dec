@@ -1,0 +1,15 @@
+## @file
+#  Amlogic Meson SM1 (S905X3) silicon package.
+#
+#  Copyright (c) 2026, Gus Bourg. All rights reserved.<BR>
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  DEC_SPECIFICATION              = 0x0001001B
+  PACKAGE_NAME                   = MesonSm1
+  PACKAGE_GUID                   = 9b4d7c12-6f28-4a51-b9e3-3c8a1f04d72e
+  PACKAGE_VERSION                = 0.1
+
+[Includes]
+  Include
