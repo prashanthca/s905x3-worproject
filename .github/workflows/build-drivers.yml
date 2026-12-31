@@ -12,8 +12,9 @@ on:
         default: all
         type: string
   push:
-    tags:
-      - 'v*'
+    branches:
+      - master
+      - main
     paths:
       - 'drivers/**'
       - '.github/workflows/build-drivers.yml'

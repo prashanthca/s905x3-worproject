@@ -17,8 +17,9 @@ on:
         default: Platform/LittleMagic/Nx3/Nx3.dsc
         type: string
   push:
-    tags:
-      - 'v*'
+    branches:
+      - master
+      - main
     paths:
       - 'Platform/**'
       - 'Silicon/**'
