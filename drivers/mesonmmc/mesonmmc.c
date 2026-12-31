@@ -332,6 +332,7 @@ static LONG MmcInitCard(_In_ PMESONMMC_EXT Ext)
 
     (VOID)MmcSendCmd(Ext, MMC_CMD0_GO_IDLE, 0, MMC_RSP_NONE, 0, 0);
     StorPortStallExecution(2000);
+    MmcOsLogDword(L"InitStep", 1);
 
     for (i = 0; i < 200U; i++) {
         Rc = MmcSendCmd(Ext, MMC_CMD1_SEND_OP_COND, MMC_OCR_HCS | MMC_OCR_VOLTAGE_MASK, MMC_RSP_R3, 0, 0);
@@ -343,11 +344,12 @@ static LONG MmcInitCard(_In_ PMESONMMC_EXT Ext)
         }
         StorPortStallExecution(5000);
     }
+    MmcOsLogDword(L"Ocr", Ocr);
     if ((Ocr & MMC_OCR_READY) == 0U) {
         return MMC_ERR_NOMEDIA;
     }
     Ext->HighCapacity = ((Ocr & MMC_OCR_HCS) != 0U);
-    MmcOsLogDword(L"Ocr", Ocr);
+    MmcOsLogDword(L"InitStep", 2);
 
     Rc = MmcSendCmd(Ext, MMC_CMD2_ALL_SEND_CID, 0, MMC_RSP_R2, 0, 0);
     if (Rc != MMC_OK) {
@@ -382,8 +384,10 @@ static LONG MmcInitCard(_In_ PMESONMMC_EXT Ext)
     }
 
     /* Read EXT_CSD (512 bytes) to obtain SEC_COUNT (bytes 212..215 LE). */
+    MmcOsLogDword(L"InitStep", 3);
     RtlZeroMemory(Ext->BounceVa, MMC_SECTOR_SIZE);
     Rc = MmcSendCmd(Ext, MMC_CMD8_SEND_EXT_CSD, 0, MMC_RSP_R1, MMC_SECTOR_SIZE, 9U);
+    MmcOsLogDword(L"Cmd8Rc", (ULONG)Rc);
     if (Rc != MMC_OK) {
         return Rc;
     }

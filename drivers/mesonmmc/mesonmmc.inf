@@ -27,7 +27,7 @@ mesonmmc.sys = 1
 %ProviderName% = Standard,NTARM64.10.0...16299
 
 [Standard.NTARM64.10.0...16299]
-%DeviceDesc% = MesonMmc_Inst,ACPI\AML0001
+%DeviceDesc% = MesonMmc_Inst,ROOT\MESONMMC
 
 [MesonMmc_Inst.NT]
 CopyFiles = MesonMmc_CopyFiles
