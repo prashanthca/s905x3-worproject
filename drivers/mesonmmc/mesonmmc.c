@@ -763,6 +763,8 @@ static SCSI_ADAPTER_CONTROL_STATUS MesonMmcAdapterControl(
 ULONG DriverEntry(_In_ PVOID DriverObject, _In_ PVOID RegistryPath)
 {
     HW_INITIALIZATION_DATA HwInit;
+    ULONG StatusInternal;
+    ULONG StatusPnpBus;
 
     RtlZeroMemory(&HwInit, sizeof(HwInit));
     HwInit.HwInitializationDataSize = sizeof(HwInit);
@@ -782,5 +784,9 @@ ULONG DriverEntry(_In_ PVOID DriverObject, _In_ PVOID RegistryPath)
     HwInit.MultipleRequestPerLu = FALSE;
     HwInit.SrbExtensionSize = 0;
 
-    return StorPortInitialize(DriverObject, RegistryPath, &HwInit, NULL);
+    /* ACPI-enumerated controllers may present as Internal (0) or PNPBus (15). */
+    StatusInternal = StorPortInitialize(DriverObject, RegistryPath, &HwInit, NULL);
+    HwInit.AdapterInterfaceType = PNPBus;
+    StatusPnpBus = StorPortInitialize(DriverObject, RegistryPath, &HwInit, NULL);
+    return (StatusInternal == 0 || StatusPnpBus == 0) ? 0 : StatusInternal;
 }
