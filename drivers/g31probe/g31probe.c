@@ -16,11 +16,18 @@
 #include <wdf.h>
 
 #define GPU_ID              0x000
+#define GPU_MMU_FEATURES    0x014
 #define GPU_INT_RAWSTAT     0x020
 #define GPU_INT_CLEAR       0x024
 #define GPU_CMD             0x030
+#define GPU_STATUS          0x034
+#define GPU_FAULT_STATUS    0x03C
 #define GPU_CMD_SOFT_RESET  1
 #define GPU_IRQ_RESET_COMPLETED 0x100
+#define GPU_JM_CONFIG       0xF00
+#define GPU_TILER_CONFIG    0xF08
+#define JM_DEFAULT_IDVS_GROUP_SIZE 0xF
+#define JM_IDVS_GROUP_SIZE_SHIFT   16
 #define SHADER_PRESENT      0x100
 #define TILER_PRESENT       0x110
 #define L2_PRESENT          0x120
@@ -47,12 +54,17 @@
 #define AS_TRANSTAB_HI      0x04
 #define AS_MEMATTR_LO       0x08
 #define AS_MEMATTR_HI       0x0c
+#define AS_LOCKADDR_LO      0x10
+#define AS_LOCKADDR_HI      0x14
 #define AS_COMMAND          0x18
 #define AS_FAULTSTATUS      0x1c
+#define AS_FAULTADDRESS_LO  0x20
 #define AS_STATUS           0x28
 #define AS_TRANSCFG_LO      0x30
 #define AS_TRANSCFG_HI      0x34
 #define AS_CMD_UPDATE       1
+#define AS_CMD_LOCK         2
+#define AS_CMD_FLUSH_MEM    5
 
 /* AS 0, thread priority 8, clean+invalidate caches at start and end. */
 #define JS_CONFIG           ((8u << 16) | (3u << 8) | (3u << 12))
@@ -121,11 +133,16 @@ static void RunG31Probe(WDFDEVICE Device, volatile ULONG *Gpu)
 
     /* 2. Soft reset. */
     Log(Device, L"Step", STEP_RESET);
+    Log(Device, L"MmuFeatures", RD(Gpu, GPU_MMU_FEATURES));
     WR(Gpu, GPU_INT_CLEAR, 0xffffffff);
     WR(Gpu, GPU_CMD, GPU_CMD_SOFT_RESET);
     if (!Poll(Gpu, GPU_INT_RAWSTAT, GPU_IRQ_RESET_COMPLETED, GPU_IRQ_RESET_COMPLETED))
         return;
     WR(Gpu, GPU_INT_CLEAR, 0xffffffff);
+
+    /* Match panfrost_gpu_init_quirks / wddm-mali maligpu.c. */
+    WR(Gpu, GPU_TILER_CONFIG, RD(Gpu, GPU_TILER_CONFIG));
+    WR(Gpu, GPU_JM_CONFIG, JM_DEFAULT_IDVS_GROUP_SIZE << JM_IDVS_GROUP_SIZE_SHIFT);
 
     /* 3. Power up L2, tiler, and shader core(s). */
     Log(Device, L"Step", STEP_POWER);
@@ -186,17 +203,40 @@ static void RunG31Probe(WDFDEVICE Device, volatile ULONG *Gpu)
     data[12] = MAGIC;
     KeMemoryBarrier();
 
-    /* 5. Address space 0. */
+    /* 5. Address space 0 (follow panfrost_mmu_enable sequence + diagnostics). */
     Log(Device, L"Step", STEP_AS);
+    Log(Device, L"GpuStatusPreAs", RD(Gpu, GPU_STATUS));
+    Log(Device, L"As0StatusPre", RD(Gpu, AS0 + AS_STATUS));
     WR(Gpu, MMU_INT_CLEAR, 0xffffffff);
+    WR(Gpu, AS0 + AS_LOCKADDR_LO, 0x3f);
+    WR(Gpu, AS0 + AS_LOCKADDR_HI, 0x0);
+    if (Poll(Gpu, AS0 + AS_STATUS, 1, 0)) {
+        WR(Gpu, AS0 + AS_COMMAND, AS_CMD_LOCK);
+        if (Poll(Gpu, AS0 + AS_STATUS, 1, 0)) {
+            WR(Gpu, AS0 + AS_COMMAND, AS_CMD_FLUSH_MEM);
+            (void)Poll(Gpu, AS0 + AS_STATUS, 1, 0);
+        }
+    }
+    Log(Device, L"As0StatusPostFlush", RD(Gpu, AS0 + AS_STATUS));
+
     WR(Gpu, AS0 + AS_TRANSTAB_LO, (ULONG)(base | 0x7));
     WR(Gpu, AS0 + AS_TRANSTAB_HI, (ULONG)(base >> 32));
     WR(Gpu, AS0 + AS_MEMATTR_LO, 0x00888d88);
     WR(Gpu, AS0 + AS_MEMATTR_HI, 0);
     WR(Gpu, AS0 + AS_TRANSCFG_LO, 0);
     WR(Gpu, AS0 + AS_TRANSCFG_HI, 0);
+    (void)Poll(Gpu, AS0 + AS_STATUS, 1, 0);
     WR(Gpu, AS0 + AS_COMMAND, AS_CMD_UPDATE);
-    if (Poll(Gpu, AS0 + AS_STATUS, 1, 0)) {
+    BOOLEAN asOk = Poll(Gpu, AS0 + AS_STATUS, 1, 0);
+    Log(Device, L"As0UpdateOk", asOk ? 1 : 0);
+    Log(Device, L"As0StatusPost", RD(Gpu, AS0 + AS_STATUS));
+    Log(Device, L"GpuStatusPostAs", RD(Gpu, GPU_STATUS));
+    Log(Device, L"GpuFaultStatus", RD(Gpu, GPU_FAULT_STATUS));
+    Log(Device, L"MmuIntRaw", RD(Gpu, MMU_INT_RAWSTAT));
+    Log(Device, L"As0FaultStatus", RD(Gpu, AS0 + AS_FAULTSTATUS));
+    Log(Device, L"As0FaultAddrLo", RD(Gpu, AS0 + AS_FAULTADDRESS_LO));
+
+    if (asOk) {
         /* 6. Job slot 0. */
         Log(Device, L"Step", STEP_JOB);
         WR(Gpu, JOB_INT_CLEAR, 0xffffffff);
@@ -214,10 +254,13 @@ static void RunG31Probe(WDFDEVICE Device, volatile ULONG *Gpu)
         Log(Device, L"Js0Status", RD(Gpu, JS0 + JS_STATUS));
         Log(Device, L"MmuIntRaw", RD(Gpu, MMU_INT_RAWSTAT));
         Log(Device, L"As0FaultStatus", RD(Gpu, AS0 + AS_FAULTSTATUS));
+        Log(Device, L"As0FaultAddrLo", RD(Gpu, AS0 + AS_FAULTADDRESS_LO));
         Log(Device, L"JobException", data[0]);
         Log(Device, L"Target", data[TARGET_OFFSET / 4]);
         Log(Device, L"Step", STEP_DONE);
         Log(Device, L"Result", data[TARGET_OFFSET / 4] == MAGIC ? 1 : 2);
+    } else {
+        Log(Device, L"Result", 3);
     }
 
     MmFreeContiguousMemorySpecifyCache(mem, NPAGES * PAGE_SIZE, MmNonCached);
