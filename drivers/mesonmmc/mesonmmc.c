@@ -10,6 +10,7 @@
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
 
+#pragma warning(disable:4152) /* function/data pointer conversion in HW_INITIALIZATION_DATA */
 #pragma warning(disable:4201) /* nameless struct/union in WDK headers */
 #pragma warning(disable:4214) /* bit field types other than int in WDK headers */
 #include <miniport.h>
@@ -512,20 +513,27 @@ static ULONG MesonMmcFindAdapter(
         return SP_RETURN_NOT_FOUND;
     }
 
-    LowAddr.QuadPart = 0;
-    HighAddr.QuadPart = 0xFFFFFFFFULL;
-    Boundary.QuadPart = 0;
-    Ext->BounceVa = (PUCHAR)StorPortAllocateContiguousMemorySpecifyCacheNode(
-        Ext,
-        MMC_BOUNCE_BYTES,
-        LowAddr,
-        HighAddr,
-        Boundary,
-        MmNonCached,
-        MM_ANY_NODE_OK
-        );
-    if (Ext->BounceVa == NULL) {
-        return SP_RETURN_ERROR;
+    {
+        PVOID BouncePtr = NULL;
+        ULONG AllocStatus;
+
+        LowAddr.QuadPart = 0;
+        HighAddr.QuadPart = 0xFFFFFFFFULL;
+        Boundary.QuadPart = 0;
+        AllocStatus = StorPortAllocateContiguousMemorySpecifyCacheNode(
+            Ext,
+            MMC_BOUNCE_BYTES,
+            LowAddr,
+            HighAddr,
+            Boundary,
+            MmNonCached,
+            MM_ANY_NODE_OK,
+            &BouncePtr
+            );
+        if (AllocStatus != STOR_STATUS_SUCCESS || BouncePtr == NULL) {
+            return SP_RETURN_ERROR;
+        }
+        Ext->BounceVa = (PUCHAR)BouncePtr;
     }
 
     {
@@ -588,9 +596,9 @@ static BOOLEAN MesonMmcStartIo(_In_ PVOID DeviceExtension, _In_ PSCSI_REQUEST_BL
             Buf[2] = 0x05; /* SPC-3 */
             Buf[3] = 0x02; /* ResponseDataFormat = 2 */
             Buf[4] = 31;   /* AdditionalLength = 36 - 5 */
-            RtlCopyMemory(Buf + 8,  "AMLOGIC ",         8);
-            RtlCopyMemory(Buf + 16, "MESON EMMC RO   ", 16);
-            RtlCopyMemory(Buf + 32, "0001",             4);
+            StorPortCopyMemory(Buf + 8,  "AMLOGIC ",         8);
+            StorPortCopyMemory(Buf + 16, "MESON EMMC RO   ", 16);
+            StorPortCopyMemory(Buf + 32, "0001",             4);
             Srb->DataTransferLength = 36;
         } else {
             Srb->SrbStatus = SRB_STATUS_INVALID_REQUEST;
@@ -615,8 +623,8 @@ static BOOLEAN MesonMmcStartIo(_In_ PVOID DeviceExtension, _In_ PSCSI_REQUEST_BL
             Buf[3] = (UCHAR)(Last32);
             Buf[4] = 0;
             Buf[5] = 0;
-            Buf[6] = (UCHAR)(MMC_SECTOR_SIZE >> 8);
-            Buf[7] = (UCHAR)(MMC_SECTOR_SIZE);
+            Buf[6] = (UCHAR)((MMC_SECTOR_SIZE >> 8) & 0xFFU);
+            Buf[7] = (UCHAR)(MMC_SECTOR_SIZE & 0xFFU);
             Srb->DataTransferLength = 8;
         }
         break;
@@ -631,8 +639,8 @@ static BOOLEAN MesonMmcStartIo(_In_ PVOID DeviceExtension, _In_ PSCSI_REQUEST_BL
             }
             Buf[8] = 0;
             Buf[9] = 0;
-            Buf[10] = (UCHAR)(MMC_SECTOR_SIZE >> 8);
-            Buf[11] = (UCHAR)(MMC_SECTOR_SIZE);
+            Buf[10] = (UCHAR)((MMC_SECTOR_SIZE >> 8) & 0xFFU);
+            Buf[11] = (UCHAR)(MMC_SECTOR_SIZE & 0xFFU);
             Srb->DataTransferLength = (Srb->DataTransferLength < 32U) ? Srb->DataTransferLength : 32U;
         }
         break;
