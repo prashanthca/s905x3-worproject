@@ -511,11 +511,14 @@ static ULONG MesonMmcFindAdapter(
     ConfigInfo->MaximumNumberOfLogicalUnits = 1;
     ConfigInfo->InitiatorBusId[0] = 7;
     ConfigInfo->ScatterGather = TRUE;
-    ConfigInfo->Master = FALSE;
+    ConfigInfo->Master = TRUE;
     ConfigInfo->NeedPhysicalAddresses = FALSE;
-    ConfigInfo->Dma32BitAddresses = FALSE;
+    ConfigInfo->Dma32BitAddresses = TRUE;
     ConfigInfo->Dma64BitAddresses = 0;
+    ConfigInfo->MapBuffers = STOR_MAP_ALL_BUFFERS_INCLUDING_READ_WRITE;
     ConfigInfo->CachesData = FALSE;
+    ConfigInfo->WmiDataProvider = FALSE;
+    ConfigInfo->ResetTargetSupported = FALSE;
     ConfigInfo->SynchronizationModel = StorSynchronizeFullDuplex;
 
     Ext->Base = (PUCHAR)MmcOsMapMmio(SD_EMMC_PHYS_BASE, SD_EMMC_MAP_SIZE);
