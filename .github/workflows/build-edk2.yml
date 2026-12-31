@@ -17,15 +17,18 @@ on:
         default: Platform/LittleMagic/Nx3/Nx3.dsc
         type: string
   push:
+    tags:
+      - 'v*'
     paths:
       - 'Platform/**'
       - 'Silicon/**'
+      - 'boot/**'
       - 'patches/firmware/**'
       - 'scripts/build-edk2.sh'
       - '.github/workflows/build-edk2.yml'
 
 permissions:
-  contents: read
+  contents: write
 
 env:
   EDK2_REPO: https://github.com/tianocore/edk2.git
@@ -86,12 +89,12 @@ jobs:
         run: |
           if compgen -G "patches/firmware/edk2/*.patch" > /dev/null; then
             for p in patches/firmware/edk2/*.patch; do
-              git -C third_party/edk2 apply --ignore-space-change "${p}"
+              git -C third_party/edk2 apply --ignore-space-change "${PWD}/${p}"
             done
           fi
           if compgen -G "patches/firmware/edk2-platforms/*.patch" > /dev/null; then
             for p in patches/firmware/edk2-platforms/*.patch; do
-              git -C third_party/edk2-platforms apply --ignore-space-change "${p}"
+              git -C third_party/edk2-platforms apply --ignore-space-change "${PWD}/${p}"
             done
           fi
 
@@ -140,3 +143,26 @@ jobs:
           name: nx3-edk2-${{ inputs.target || 'RELEASE' }}
           path: out/artifacts/
           if-no-files-found: error
+
+      - name: Publish EDK2 files to GitHub Release
+        if: steps.check.outputs.ready == 'true' && (inputs.target || 'RELEASE') == 'RELEASE'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="latest"
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          if ! gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release create "${TAG}" \
+              --prerelease \
+              --title "NX3 WoA (${TAG})" \
+              --notes "Automated EDK2 firmware and Windows 11 ARM64 driver builds for Little Magic NX3 (Amlogic S905X3)." \
+              || true
+          fi
+          gh release upload "${TAG}" \
+            out/artifacts/NX3_EFI.fd \
+            out/artifacts/s905_autoscript \
+            out/artifacts/SHA256SUMS \
+            --clobber

@@ -10,11 +10,29 @@
  * SPDX-License-Identifier: BSD-2-Clause-Patent
  */
 
+#pragma warning(disable:4201) /* nameless struct/union in WDK headers */
+#pragma warning(disable:4214) /* bit field types other than int in WDK headers */
+#include <miniport.h>
 #include <storport.h>
 #include <scsi.h>
 
 #ifndef STATUS_SUCCESS
 #define STATUS_SUCCESS             ((LONG)0x00000000L)
+#endif
+#ifndef MM_ANY_NODE_OK
+#define MM_ANY_NODE_OK             0x80000000UL
+#endif
+#ifndef SCSI_ADSENSE_UNRECOVERED_READ_ERROR
+#define SCSI_ADSENSE_UNRECOVERED_READ_ERROR 0x11
+#endif
+#ifndef SCSI_ADSENSE_NO_MEDIA_IN_DEVICE
+#define SCSI_ADSENSE_NO_MEDIA_IN_DEVICE 0x3A
+#endif
+#ifndef SCSI_ADSENSE_WRITE_PROTECT
+#define SCSI_ADSENSE_WRITE_PROTECT 0x27
+#endif
+#ifndef SCSI_ADSENSE_ILLEGAL_COMMAND
+#define SCSI_ADSENSE_ILLEGAL_COMMAND 0x20
 #endif
 #ifndef MMC_STATUS_OK
 #define MMC_OK                     0L
@@ -320,7 +338,7 @@ static LONG MmcInitCard(_In_ PMESONMMC_EXT Ext)
     }
 
     /* Read EXT_CSD (512 bytes) to obtain SEC_COUNT (bytes 212..215 LE). */
-    StorPortZeroMemory(Ext->BounceVa, MMC_SECTOR_SIZE);
+    RtlZeroMemory(Ext->BounceVa, MMC_SECTOR_SIZE);
     Rc = MmcSendCmd(Ext, MMC_CMD8_SEND_EXT_CSD, 0, MMC_RSP_R1, MMC_SECTOR_SIZE, 9U);
     if (Rc != MMC_OK) {
         return Rc;
@@ -394,7 +412,7 @@ static VOID SetSenseData(
         Sense->ErrorCode = 0x70;
         Sense->Valid = 1;
         Sense->SenseKey = SenseKey;
-        Sense->AdditionalSenseLength = sizeof(SENSE_DATA) - 8;
+        Sense->AdditionalSenseLength = (UCHAR)(sizeof(SENSE_DATA) - 8);
         Sense->AdditionalSenseCode = Asc;
         Sense->AdditionalSenseCodeQualifier = Ascq;
         Srb->SrbStatus |= SRB_STATUS_AUTOSENSE_VALID;

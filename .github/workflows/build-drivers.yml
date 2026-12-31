@@ -12,12 +12,14 @@ on:
         default: all
         type: string
   push:
+    tags:
+      - 'v*'
     paths:
       - 'drivers/**'
       - '.github/workflows/build-drivers.yml'
 
 permissions:
-  contents: read
+  contents: write
 
 env:
   WDK_VERSION: '10.0.26100.0'
@@ -137,3 +139,46 @@ jobs:
           name: nx3-${{ matrix.driver }}-arm64
           path: pkg/
           if-no-files-found: error
+
+  release:
+    name: Publish drivers to GitHub Release
+    needs: [discover, build]
+    if: always() && needs.discover.outputs.drivers != '[]' && (needs.build.result == 'success' || needs.build.result == 'failure')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download built driver artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: nx3-*-arm64
+          path: dl
+
+      - name: Package and upload release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          out_dir="${PWD}/release_assets"
+          mkdir -p "${out_dir}"
+          for dir in dl/nx3-*-arm64; do
+            [[ -d "${dir}" ]] || continue
+            name="$(basename "${dir}")"
+            (cd "${dir}" && zip -r "${out_dir}/${name}.zip" .)
+          done
+          shopt -s nullglob
+          assets=(release_assets/*.zip)
+          if [[ ${#assets[@]} -eq 0 ]]; then
+            echo "::notice::No driver artifacts available to publish."
+            exit 0
+          fi
+          TAG="latest"
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          if ! gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release create "${TAG}" \
+              --prerelease \
+              --title "NX3 WoA (${TAG})" \
+              --notes "Automated EDK2 firmware and Windows 11 ARM64 driver builds for Little Magic NX3 (Amlogic S905X3)." \
+              || true
+          fi
+          gh release upload "${TAG}" "${assets[@]}" --clobber
