@@ -17,6 +17,7 @@ on:
       - main
     paths:
       - 'drivers/**'
+      - 'include/**'
       - '.github/workflows/build-drivers.yml'
 
 permissions:
