@@ -22,7 +22,11 @@
 #define GPU_CMD             0x030
 #define GPU_STATUS          0x034
 #define GPU_FAULT_STATUS    0x03C
+#define GPU_PWR_KEY         0x050
+#define GPU_PWR_KEY_UNLOCK  0x2968A819u
+#define GPU_PWR_OVERRIDE1   0x058
 #define GPU_CMD_SOFT_RESET  1
+#define GPU_CMD_HARD_RESET  2
 #define GPU_IRQ_RESET_COMPLETED 0x100
 #define GPU_JM_CONFIG       0xF00
 #define GPU_TILER_CONFIG    0xF08
@@ -131,18 +135,24 @@ static void RunG31Probe(WDFDEVICE Device, volatile ULONG *Gpu)
     if ((gpuId >> 16) != MALI_G31_PRODUCT_ID)
         return;
 
-    /* 2. Soft reset. */
+    /* 2. Soft reset (with hard-reset fallback, like panfrost_gpu_soft_reset). */
     Log(Device, L"Step", STEP_RESET);
     Log(Device, L"MmuFeatures", RD(Gpu, GPU_MMU_FEATURES));
     WR(Gpu, GPU_INT_CLEAR, 0xffffffff);
     WR(Gpu, GPU_CMD, GPU_CMD_SOFT_RESET);
-    if (!Poll(Gpu, GPU_INT_RAWSTAT, GPU_IRQ_RESET_COMPLETED, GPU_IRQ_RESET_COMPLETED))
-        return;
+    if (!Poll(Gpu, GPU_INT_RAWSTAT, GPU_IRQ_RESET_COMPLETED, GPU_IRQ_RESET_COMPLETED)) {
+        WR(Gpu, GPU_CMD, GPU_CMD_HARD_RESET);
+        if (!Poll(Gpu, GPU_INT_RAWSTAT, GPU_IRQ_RESET_COMPLETED, GPU_IRQ_RESET_COMPLETED))
+            return;
+    }
     WR(Gpu, GPU_INT_CLEAR, 0xffffffff);
 
-    /* Match panfrost_gpu_init_quirks / wddm-mali maligpu.c. */
+    /* Match panfrost_gpu_init_quirks + panfrost_gpu_amlogic_quirk (G31/G52/T820). */
     WR(Gpu, GPU_TILER_CONFIG, RD(Gpu, GPU_TILER_CONFIG));
     WR(Gpu, GPU_JM_CONFIG, JM_DEFAULT_IDVS_GROUP_SIZE << JM_IDVS_GROUP_SIZE_SHIFT);
+    WR(Gpu, GPU_PWR_KEY, GPU_PWR_KEY_UNLOCK);
+    WR(Gpu, GPU_PWR_OVERRIDE1, 0xfffu | (0x20u << 16));
+    Log(Device, L"PwrOverride1", RD(Gpu, GPU_PWR_OVERRIDE1));
 
     /* 3. Power up L2, tiler, and shader core(s). */
     Log(Device, L"Step", STEP_POWER);

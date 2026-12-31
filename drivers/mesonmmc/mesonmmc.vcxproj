@@ -52,6 +52,7 @@
 
   <ItemGroup>
     <ClCompile Include="mesonmmc.c" />
+    <ClCompile Include="mesonmmc_os.c" />
   </ItemGroup>
 
   <ItemGroup>

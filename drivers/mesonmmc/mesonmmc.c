@@ -126,7 +126,16 @@
 #define SD_EMMC_CMD_RSP2           0x64
 #define SD_EMMC_CMD_RSP3           0x68
 
+#define SD_EMMC_PHYS_BASE          0xFFE07000ULL
+#define SD_EMMC_MAP_SIZE           0x1000U
 #define SD_EMMC_MMIO_SIZE          0x800U
+
+/* OS helpers from mesonmmc_os.c (isolated from <storport.h>/<ntddk.h> clash). */
+PVOID MmcOsMapMmio(_In_ ULONG64 PhysAddr, _In_ ULONG Size);
+VOID  MmcOsUnmapMmio(_In_ PVOID Va, _In_ ULONG Size);
+PVOID MmcOsAllocDma32(_In_ ULONG Size, _Out_ PULONG OutPhysLo);
+VOID  MmcOsFreeDma32(_In_ PVOID Va, _In_ ULONG Size);
+VOID  MmcOsLogDword(_In_ PCWSTR Name, _In_ ULONG Value);
 #define SD_EMMC_CLKSRC_24M         24000000U
 #define SD_EMMC_CLKSRC_DIV2        1000000000U
 #define MMC_INIT_CLOCK_HZ          400000U
@@ -338,6 +347,7 @@ static LONG MmcInitCard(_In_ PMESONMMC_EXT Ext)
         return MMC_ERR_NOMEDIA;
     }
     Ext->HighCapacity = ((Ocr & MMC_OCR_HCS) != 0U);
+    MmcOsLogDword(L"Ocr", Ocr);
 
     Rc = MmcSendCmd(Ext, MMC_CMD2_ALL_SEND_CID, 0, MMC_RSP_R2, 0, 0);
     if (Rc != MMC_OK) {
@@ -388,6 +398,7 @@ static LONG MmcInitCard(_In_ PMESONMMC_EXT Ext)
 
     Ext->SectorCount = SecCount;
     Ext->CardReady = TRUE;
+    MmcOsLogDword(L"SecCount", SecCount);
     return MMC_OK;
 }
 
@@ -452,27 +463,42 @@ static VOID SetSenseData(
     }
 }
 
+static VOID MesonMmcFreeAdapterResources(_In_ PVOID DeviceExtension)
+{
+    PMESONMMC_EXT Ext = (PMESONMMC_EXT)DeviceExtension;
+    if (Ext->BounceVa != NULL) {
+        MmcOsFreeDma32(Ext->BounceVa, MMC_BOUNCE_BYTES);
+        Ext->BounceVa = NULL;
+    }
+    if (Ext->Base != NULL) {
+        MmcOsUnmapMmio(Ext->Base, SD_EMMC_MAP_SIZE);
+        Ext->Base = NULL;
+        Ext->Mapped = FALSE;
+    }
+}
+
 static ULONG MesonMmcFindAdapter(
     _In_ PVOID DeviceExtension,
     _In_ PVOID HwContext,
     _In_ PVOID BusInformation,
-    _In_z_ PCHAR ArgumentString,
+    _In_ PVOID LowerDevice,
+    _In_ PCHAR ArgumentString,
     _Inout_ PPORT_CONFIGURATION_INFORMATION ConfigInfo,
     _Out_ PBOOLEAN Again
     )
 {
     PMESONMMC_EXT Ext = (PMESONMMC_EXT)DeviceExtension;
-    PHYSICAL_ADDRESS LowAddr;
-    PHYSICAL_ADDRESS HighAddr;
-    PHYSICAL_ADDRESS Boundary;
-    ULONG i;
+    ULONG PhysLo = 0;
 
     UNREFERENCED_PARAMETER(HwContext);
     UNREFERENCED_PARAMETER(BusInformation);
+    UNREFERENCED_PARAMETER(LowerDevice);
     UNREFERENCED_PARAMETER(ArgumentString);
 
     *Again = FALSE;
+    MmcOsLogDword(L"FindAdapterCalled", 1);
 
+    ConfigInfo->VirtualDevice = TRUE;
     ConfigInfo->MaximumTransferLength = MMC_BOUNCE_BYTES;
     ConfigInfo->NumberOfPhysicalBreaks = 16;
     ConfigInfo->AlignmentMask = 0x3;
@@ -482,67 +508,26 @@ static ULONG MesonMmcFindAdapter(
     ConfigInfo->InitiatorBusId[0] = 7;
     ConfigInfo->ScatterGather = FALSE;
     ConfigInfo->Master = TRUE;
-    ConfigInfo->NeedPhysicalAddresses = TRUE;
+    ConfigInfo->NeedPhysicalAddresses = FALSE;
     ConfigInfo->Dma32BitAddresses = TRUE;
     ConfigInfo->Dma64BitAddresses = 0;
     ConfigInfo->CachesData = FALSE;
     ConfigInfo->SynchronizationModel = StorSynchronizeFullDuplex;
 
-    if (ConfigInfo->AccessRanges == NULL || ConfigInfo->NumberOfAccessRanges == 0) {
-        return SP_RETURN_NOT_FOUND;
+    Ext->Base = (PUCHAR)MmcOsMapMmio(SD_EMMC_PHYS_BASE, SD_EMMC_MAP_SIZE);
+    MmcOsLogDword(L"MmioMapped", Ext->Base != NULL ? 1 : 0);
+    if (Ext->Base == NULL) {
+        return SP_RETURN_ERROR;
     }
+    Ext->Mapped = TRUE;
 
-    for (i = 0; i < ConfigInfo->NumberOfAccessRanges; i++) {
-        PACCESS_RANGE Range = &(*ConfigInfo->AccessRanges)[i];
-        if (Range->RangeInMemory && Range->RangeLength >= SD_EMMC_MMIO_SIZE) {
-            Ext->Base = (PUCHAR)StorPortGetDeviceBase(
-                Ext,
-                ConfigInfo->AdapterInterfaceType,
-                ConfigInfo->SystemIoBusNumber,
-                Range->RangeStart,
-                Range->RangeLength,
-                FALSE
-                );
-            if (Ext->Base != NULL) {
-                Ext->Mapped = TRUE;
-                break;
-            }
-        }
+    Ext->BounceVa = (PUCHAR)MmcOsAllocDma32(MMC_BOUNCE_BYTES, &PhysLo);
+    MmcOsLogDword(L"BouncePaLo", PhysLo);
+    if (Ext->BounceVa == NULL || PhysLo == 0) {
+        MesonMmcFreeAdapterResources(Ext);
+        return SP_RETURN_ERROR;
     }
-    if (!Ext->Mapped) {
-        return SP_RETURN_NOT_FOUND;
-    }
-
-    {
-        PVOID BouncePtr = NULL;
-        ULONG AllocStatus;
-
-        LowAddr.QuadPart = 0;
-        HighAddr.QuadPart = 0xFFFFFFFFULL;
-        Boundary.QuadPart = 0;
-        AllocStatus = StorPortAllocateContiguousMemorySpecifyCacheNode(
-            Ext,
-            MMC_BOUNCE_BYTES,
-            LowAddr,
-            HighAddr,
-            Boundary,
-            MmNonCached,
-            MM_ANY_NODE_OK,
-            &BouncePtr
-            );
-        if (AllocStatus != STOR_STATUS_SUCCESS || BouncePtr == NULL) {
-            return SP_RETURN_ERROR;
-        }
-        Ext->BounceVa = (PUCHAR)BouncePtr;
-    }
-
-    {
-        ULONG Len = MMC_BOUNCE_BYTES;
-        Ext->BouncePa = StorPortGetPhysicalAddress(Ext, NULL, Ext->BounceVa, &Len);
-        if (Ext->BouncePa.QuadPart == 0 || Ext->BouncePa.HighPart != 0) {
-            return SP_RETURN_ERROR;
-        }
-    }
+    Ext->BouncePa.QuadPart = PhysLo;
 
     return SP_RETURN_FOUND;
 }
@@ -550,7 +535,9 @@ static ULONG MesonMmcFindAdapter(
 static BOOLEAN MesonMmcInitialize(_In_ PVOID DeviceExtension)
 {
     PMESONMMC_EXT Ext = (PMESONMMC_EXT)DeviceExtension;
-    return (MmcInitCard(Ext) == MMC_OK) ? TRUE : FALSE;
+    LONG Rc = MmcInitCard(Ext);
+    MmcOsLogDword(L"InitRc", (ULONG)Rc);
+    return (Rc == MMC_OK) ? TRUE : FALSE;
 }
 
 static BOOLEAN MesonMmcResetBus(_In_ PVOID DeviceExtension, _In_ ULONG PathId)
@@ -718,19 +705,6 @@ static BOOLEAN MesonMmcStartIo(_In_ PVOID DeviceExtension, _In_ PSCSI_REQUEST_BL
     return TRUE;
 }
 
-static BOOLEAN MesonMmcInterrupt(_In_ PVOID DeviceExtension)
-{
-    UNREFERENCED_PARAMETER(DeviceExtension);
-    return FALSE;
-}
-
-static BOOLEAN MesonMmcBuildIo(_In_ PVOID DeviceExtension, _In_ PSCSI_REQUEST_BLOCK Srb)
-{
-    UNREFERENCED_PARAMETER(DeviceExtension);
-    UNREFERENCED_PARAMETER(Srb);
-    return TRUE;
-}
-
 static SCSI_ADAPTER_CONTROL_STATUS MesonMmcAdapterControl(
     _In_ PVOID DeviceExtension,
     _In_ SCSI_ADAPTER_CONTROL_TYPE ControlType,
@@ -762,31 +736,37 @@ static SCSI_ADAPTER_CONTROL_STATUS MesonMmcAdapterControl(
 
 ULONG DriverEntry(_In_ PVOID DriverObject, _In_ PVOID RegistryPath)
 {
-    HW_INITIALIZATION_DATA HwInit;
-    ULONG StatusInternal;
-    ULONG StatusPnpBus;
+    VIRTUAL_HW_INITIALIZATION_DATA HwInit;
+    ULONG Status;
 
     RtlZeroMemory(&HwInit, sizeof(HwInit));
     HwInit.HwInitializationDataSize = sizeof(HwInit);
     HwInit.AdapterInterfaceType = Internal;
-    HwInit.HwFindAdapter = MesonMmcFindAdapter;
     HwInit.HwInitialize = MesonMmcInitialize;
     HwInit.HwStartIo = MesonMmcStartIo;
-    HwInit.HwBuildIo = MesonMmcBuildIo;
-    HwInit.HwInterrupt = MesonMmcInterrupt;
+    HwInit.HwFindAdapter = MesonMmcFindAdapter;
     HwInit.HwResetBus = MesonMmcResetBus;
     HwInit.HwAdapterControl = MesonMmcAdapterControl;
+    HwInit.HwFreeAdapterResources = MesonMmcFreeAdapterResources;
     HwInit.DeviceExtensionSize = sizeof(MESONMMC_EXT);
-    HwInit.NumberOfAccessRanges = 1;
+    HwInit.SpecificLuExtensionSize = 0;
+    HwInit.SrbExtensionSize = 0;
+    HwInit.NumberOfAccessRanges = 0;
     HwInit.MapBuffers = STOR_MAP_ALL_BUFFERS_INCLUDING_READ_WRITE;
-    HwInit.NeedPhysicalAddresses = TRUE;
+    HwInit.NeedPhysicalAddresses = FALSE;
     HwInit.AutoRequestSense = TRUE;
     HwInit.MultipleRequestPerLu = FALSE;
-    HwInit.SrbExtensionSize = 0;
+    HwInit.TaggedQueuing = FALSE;
+    HwInit.HwProcessServiceRequest = NULL;
+    HwInit.HwCompleteServiceIrp = NULL;
 
-    /* ACPI-enumerated controllers may present as Internal (0) or PNPBus (15). */
-    StatusInternal = StorPortInitialize(DriverObject, RegistryPath, &HwInit, NULL);
-    HwInit.AdapterInterfaceType = PNPBus;
-    StatusPnpBus = StorPortInitialize(DriverObject, RegistryPath, &HwInit, NULL);
-    return (StatusInternal == 0 || StatusPnpBus == 0) ? 0 : StatusInternal;
+    MmcOsLogDword(L"DriverEntryCalled", 1);
+    Status = StorPortInitialize(
+        DriverObject,
+        RegistryPath,
+        (PHW_INITIALIZATION_DATA)&HwInit,
+        NULL
+        );
+    MmcOsLogDword(L"StorPortInitStatus", Status);
+    return Status;
 }
