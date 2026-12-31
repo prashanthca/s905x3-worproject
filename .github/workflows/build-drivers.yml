@@ -175,11 +175,12 @@ jobs:
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
             TAG="${GITHUB_REF_NAME}"
           fi
-          if ! gh release view "${TAG}" >/dev/null 2>&1; then
+          if ! gh release view "${TAG}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release create "${TAG}" \
+              --repo "${{ github.repository }}" \
               --prerelease \
               --title "NX3 WoA (${TAG})" \
               --notes "Automated EDK2 firmware and Windows 11 ARM64 driver builds for Little Magic NX3 (Amlogic S905X3)." \
               || true
           fi
-          gh release upload "${TAG}" "${assets[@]}" --clobber
+          gh release upload "${TAG}" "${assets[@]}" --repo "${{ github.repository }}" --clobber

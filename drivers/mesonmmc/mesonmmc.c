@@ -14,7 +14,40 @@
 #pragma warning(disable:4214) /* bit field types other than int in WDK headers */
 #include <miniport.h>
 #include <storport.h>
-#include <scsi.h>
+
+/*
+ * Standard SPC-4 / SBC-3 constants inlined directly to avoid WDK <scsi.h>
+ * pulling in <srb.h>, which conflicts with <storport.h> on WDK 10.0.26100.0.
+ */
+#ifndef SCSIOP_TEST_UNIT_READY
+#define SCSIOP_TEST_UNIT_READY         0x00
+#define SCSIOP_INQUIRY                 0x12
+#define SCSIOP_MODE_SENSE              0x1A
+#define SCSIOP_START_STOP_UNIT         0x1B
+#define SCSIOP_READ_CAPACITY           0x25
+#define SCSIOP_READ                    0x28
+#define SCSIOP_WRITE                   0x2A
+#define SCSIOP_VERIFY                  0x2F
+#define SCSIOP_SYNCHRONIZE_CACHE       0x35
+#define SCSIOP_MODE_SENSE10            0x5A
+#define SCSIOP_READ16                  0x88
+#define SCSIOP_WRITE16                 0x8A
+#define SCSIOP_SYNCHRONIZE_CACHE16     0x91
+#define SCSIOP_READ_CAPACITY16         0x9E
+#define SCSIOP_REPORT_LUNS             0xA0
+#endif
+
+#ifndef SCSISTAT_GOOD
+#define SCSISTAT_GOOD                  0x00
+#define SCSISTAT_CHECK_CONDITION       0x02
+#endif
+
+#ifndef SCSI_SENSE_NOT_READY
+#define SCSI_SENSE_NOT_READY           0x02
+#define SCSI_SENSE_MEDIUM_ERROR        0x03
+#define SCSI_SENSE_ILLEGAL_REQUEST     0x05
+#define SCSI_SENSE_DATA_PROTECT        0x07
+#endif
 
 #ifndef STATUS_SUCCESS
 #define STATUS_SUCCESS             ((LONG)0x00000000L)
@@ -404,17 +437,16 @@ static VOID SetSenseData(
     _In_ UCHAR Ascq
     )
 {
-    PSENSE_DATA Sense = (PSENSE_DATA)Srb->SenseInfoBuffer;
+    PUCHAR Sense = (PUCHAR)Srb->SenseInfoBuffer;
     Srb->SrbStatus = SRB_STATUS_ERROR;
     Srb->ScsiStatus = SCSISTAT_CHECK_CONDITION;
-    if ((Sense != NULL) && (Srb->SenseInfoBufferLength >= sizeof(SENSE_DATA))) {
+    if ((Sense != NULL) && (Srb->SenseInfoBufferLength >= 18U)) {
         RtlZeroMemory(Sense, Srb->SenseInfoBufferLength);
-        Sense->ErrorCode = 0x70;
-        Sense->Valid = 1;
-        Sense->SenseKey = SenseKey;
-        Sense->AdditionalSenseLength = (UCHAR)(sizeof(SENSE_DATA) - 8);
-        Sense->AdditionalSenseCode = Asc;
-        Sense->AdditionalSenseCodeQualifier = Ascq;
+        Sense[0] = 0xF0;   /* Valid=1, ErrorCode=0x70 (fixed format) */
+        Sense[2] = SenseKey;
+        Sense[7] = 10;     /* AdditionalSenseLength = 18 - 8 */
+        Sense[12] = Asc;
+        Sense[13] = Ascq;
         Srb->SrbStatus |= SRB_STATUS_AUTOSENSE_VALID;
     }
 }
@@ -550,16 +582,15 @@ static BOOLEAN MesonMmcStartIo(_In_ PVOID DeviceExtension, _In_ PSCSI_REQUEST_BL
 
     case SCSIOP_INQUIRY:
         if (Buf != NULL && Srb->DataTransferLength >= 36) {
-            PINQUIRYDATA Inq = (PINQUIRYDATA)Buf;
             RtlZeroMemory(Buf, Srb->DataTransferLength);
-            Inq->DeviceType = DIRECT_ACCESS_DEVICE;
-            Inq->RemovableMedia = 0;
-            Inq->Versions = 5;
-            Inq->ResponseDataFormat = 2;
-            Inq->AdditionalLength = 31;
-            RtlCopyMemory(Inq->VendorId, "AMLOGIC ", 8);
-            RtlCopyMemory(Inq->ProductId, "MESON EMMC RO   ", 16);
-            RtlCopyMemory(Inq->ProductRevisionLevel, "0001", 4);
+            Buf[0] = 0x00; /* DIRECT_ACCESS_DEVICE */
+            Buf[1] = 0x00; /* RMB = 0 (non-removable) */
+            Buf[2] = 0x05; /* SPC-3 */
+            Buf[3] = 0x02; /* ResponseDataFormat = 2 */
+            Buf[4] = 31;   /* AdditionalLength = 36 - 5 */
+            RtlCopyMemory(Buf + 8,  "AMLOGIC ",         8);
+            RtlCopyMemory(Buf + 16, "MESON EMMC RO   ", 16);
+            RtlCopyMemory(Buf + 32, "0001",             4);
             Srb->DataTransferLength = 36;
         } else {
             Srb->SrbStatus = SRB_STATUS_INVALID_REQUEST;
