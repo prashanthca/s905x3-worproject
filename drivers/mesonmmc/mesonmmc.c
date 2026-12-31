@@ -505,15 +505,15 @@ static ULONG MesonMmcFindAdapter(
     ConfigInfo->VirtualDevice = TRUE;
     ConfigInfo->MaximumTransferLength = MMC_BOUNCE_BYTES;
     ConfigInfo->NumberOfPhysicalBreaks = 16;
-    ConfigInfo->AlignmentMask = 0x3;
+    ConfigInfo->AlignmentMask = 0x0;
     ConfigInfo->NumberOfBuses = 1;
     ConfigInfo->MaximumNumberOfTargets = 1;
     ConfigInfo->MaximumNumberOfLogicalUnits = 1;
     ConfigInfo->InitiatorBusId[0] = 7;
-    ConfigInfo->ScatterGather = FALSE;
-    ConfigInfo->Master = TRUE;
+    ConfigInfo->ScatterGather = TRUE;
+    ConfigInfo->Master = FALSE;
     ConfigInfo->NeedPhysicalAddresses = FALSE;
-    ConfigInfo->Dma32BitAddresses = TRUE;
+    ConfigInfo->Dma32BitAddresses = FALSE;
     ConfigInfo->Dma64BitAddresses = 0;
     ConfigInfo->CachesData = FALSE;
     ConfigInfo->SynchronizationModel = StorSynchronizeFullDuplex;
@@ -532,6 +532,7 @@ static ULONG MesonMmcFindAdapter(
         return SP_RETURN_ERROR;
     }
     Ext->BouncePa.QuadPart = PhysLo;
+    MmcOsLogDword(L"FindAdapterDone", 1);
 
     return SP_RETURN_FOUND;
 }
@@ -539,7 +540,10 @@ static ULONG MesonMmcFindAdapter(
 static BOOLEAN MesonMmcInitialize(_In_ PVOID DeviceExtension)
 {
     PMESONMMC_EXT Ext = (PMESONMMC_EXT)DeviceExtension;
-    LONG Rc = MmcInitCard(Ext);
+    LONG Rc;
+
+    MmcOsLogDword(L"InitializeCalled", 1);
+    Rc = MmcInitCard(Ext);
     MmcOsLogDword(L"InitRc", (ULONG)Rc);
     return (Rc == MMC_OK) ? TRUE : FALSE;
 }
