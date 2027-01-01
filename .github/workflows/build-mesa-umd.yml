@@ -1,0 +1,278 @@
+name: Build Mali WDDM + Mesa Panfrost Bundle
+
+# Builds a complete, test-signed Windows 11 ARM64 display driver bundle for
+# Little Magic NX3 (Amlogic S905X3, Mali-G31 MP2, ACPI\AML7093):
+#   - maliwddm.sys + maliwddm.man + stamped maliwddm.inf
+#   - maliumd_arm64.dll (Mesa 26.2 d3d10umd + Panfrost, /MT static CRT)
+#   - maliwddm.cat (covering all files above, signed with nx3-test.cer)
+# Publishes nx3-maliwddm-bundle-arm64.zip to GitHub Release 'latest'.
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - master
+      - main
+    paths:
+      - 'drivers/maliwddm/**'
+      - 'drivers/common/**'
+      - 'drivers/malicsf/**'
+      - 'drivers/g610probe/**'
+      - 'include/**'
+      - 'video/**'
+      - 'win32-compat/**'
+      - 'mesa-patches/**'
+      - 'ci/**'
+      - '.github/workflows/build-mesa-umd.yml'
+
+permissions:
+  contents: write
+
+env:
+  WDK_VERSION: '10.0.26100.0'
+  MESA_TAG: mesa-26.2.0
+  MESA_URL: https://github.com/chaotic-cx/mesa-mirror.git
+
+jobs:
+  libpan-spirv:
+    name: libpan SPIR-V (Linux, LLVM 18)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            llvm-18-dev libclang-18-dev libclang-cpp18-dev libclc-18-dev \
+            libllvmspirvlib-18-dev spirv-tools glslang-tools libdrm-dev \
+            python3-mako python3-yaml python3-packaging bison flex pkg-config \
+            libexpat1-dev zlib1g-dev ninja-build
+          python3 -m pip install --break-system-packages meson
+      - uses: actions/checkout@v4
+        with:
+          path: repo
+      - name: Mesa source + patches
+        run: |
+          git clone --depth 1 --branch "${MESA_TAG}" "${MESA_URL}" mesa
+          for p in repo/mesa-patches/*.patch; do
+            git -C mesa apply --whitespace=nowarn "${PWD}/${p}"
+          done
+      - name: Verify Bifrost packing
+        run: |
+          gcc -O1 -w -DHAVE_FUNC_ATTRIBUTE_PACKED -Imesa/src -Imesa/include \
+            -Imesa/src/panfrost/compiler/bifrost repo/tests/bifrost-pack/check.c -o bpcheck
+          ./bpcheck
+      - name: Configure and build libpan
+        run: |
+          meson setup build mesa -Dbuildtype=release \
+            -Dgallium-drivers=panfrost -Dvulkan-drivers= -Dplatforms= \
+            -Dglx=disabled -Degl=disabled -Dgbm=disabled \
+            -Dllvm=enabled -Dmesa-clc=enabled -Dvideo-codecs= -Dbuild-tests=false
+          targets=""
+          for v in 4 5 6 7 9 10 12 13 14; do
+            targets="${targets} src/panfrost/libpan/libpan_v${v}.spv src/panfrost/libpan/libpan_v${v}.cpp src/panfrost/libpan/libpan_v${v}.h"
+          done
+          ninja -C build ${targets}
+          mkdir -p libpan
+          cp build/src/panfrost/libpan/libpan_v*.spv build/src/panfrost/libpan/libpan_v*.cpp build/src/panfrost/libpan/libpan_v*.h libpan/
+          ls -la libpan
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libpan-generated
+          path: libpan/
+
+  panfrost-umd:
+    name: Mesa Panfrost d3d10umd (ARM64)
+    needs: libpan-spirv
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: libpan-generated
+          path: libpan
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: arm64
+      - name: Build tools
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install meson ninja mako pyyaml packaging
+          $u = 'https://github.com/lexxmark/winflexbison/releases/download/v2.5.25/win_flex_bison-2.5.25.zip'
+          Invoke-WebRequest $u -OutFile wfb.zip
+          Expand-Archive wfb.zip -DestinationPath C:\winflexbison
+          "C:\winflexbison" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          "$pwd\ci\clc-stubs" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          "LIBPAN_PREBUILT=$pwd\libpan" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: arm64
+      - name: Mesa source + patches
+        shell: pwsh
+        run: |
+          git clone --depth 1 --branch $env:MESA_TAG $env:MESA_URL mesa
+          Copy-Item -Recurse video mesa\src\gallium\frontends\d3d10umd\video
+          Copy-Item -Recurse win32-compat mesa\include\win32-compat
+          Copy-Item include\malikm_ioctl.h mesa\include\win32-compat\
+          Copy-Item include\maliwddm_abi.h mesa\include\win32-compat\
+          Get-ChildItem mesa-patches -Filter *.patch | Sort-Object Name | ForEach-Object {
+            Write-Host "applying $($_.Name)"
+            git -C mesa apply --whitespace=nowarn $_.FullName
+            if ($LASTEXITCODE) { throw "patch failed: $($_.Name)" }
+          }
+          python ci\dxbc-spirv.py mesa
+          if ($LASTEXITCODE) { throw 'dxbc-spirv fetch failed' }
+      - name: Configure and build
+        shell: pwsh
+        run: |
+          $llvm = Join-Path $env:VCINSTALLDIR 'Tools\Llvm\ARM64\bin'
+          $env:CC = Join-Path $llvm 'clang-cl.exe'
+          $env:CXX = $env:CC
+          & $env:CC --version
+          meson setup build mesa --backend=ninja `
+            -Dbuildtype=release -Db_ndebug=true -Db_vscrt=mt `
+            -Dplatforms=windows `
+            '-Dgallium-drivers=softpipe,panfrost' `
+            -Dgallium-d3d10umd=true `
+            -Dmesa-clc=system `
+            '-Dvulkan-drivers=' `
+            -Dllvm=disabled `
+            -Dopengl=false -Dgles1=disabled -Dgles2=disabled `
+            -Degl=disabled -Dglx=disabled -Dgbm=disabled `
+            '-Dvideo-codecs=' -Dmicrosoft-clc=disabled -Dspirv-to-dxil=false `
+            -Dzstd=disabled -Dshader-cache=disabled -Dbuild-tests=false `
+            '-Dc_args=-DHAVE_FUNC_ATTRIBUTE_PACKED -D_wassert=mali_wassert' `
+            '-Dcpp_args=-DHAVE_FUNC_ATTRIBUTE_PACKED -D_wassert=mali_wassert'
+          if ($LASTEXITCODE) {
+            if (Test-Path build\meson-logs\meson-log.txt) { Get-Content build\meson-logs\meson-log.txt -Tail 80 }
+            throw 'meson setup failed'
+          }
+          ninja -C build -k 0 2>&1 | Tee-Object build.log
+          $fail = Select-String -Path build.log -Pattern 'FAILED:' | Measure-Object
+          if ($fail.Count -gt 0) {
+            Select-String -Path build.log -Pattern ' error C| error LNK|fatal error' | Select-Object -First 80 | ForEach-Object { $_.Line }
+            throw "build failed ($($fail.Count) steps)"
+          }
+      - name: Verify static CRT and smoke test
+        shell: pwsh
+        run: |
+          $dll = (Get-ChildItem build -Recurse -Filter libgallium_d3d10.dll | Select-Object -First 1).FullName
+          if (-not $dll) { throw 'libgallium_d3d10.dll missing' }
+          $deps = dumpbin /nologo /dependents $dll | Out-String
+          Write-Host $deps
+          if ($deps -match '(?im)^\s*(vcruntime|msvcp|concrt)\S*\.dll') {
+            throw "libgallium_d3d10.dll imports MSVC runtime: $($Matches[0].Trim())"
+          }
+          cl /nologo /EHsc /O2 /MT tests\d3d11-triangle\triangle.cpp /Fe:triangle.exe
+          if ($LASTEXITCODE) { throw 'triangle build failed' }
+          .\triangle.exe $dll
+          if ($LASTEXITCODE) { throw "softpipe smoke test failed ($LASTEXITCODE)" }
+          $env:GALLIUM_DRIVER = 'panfrost'
+          .\triangle.exe $dll 2>&1 | Tee-Object pan.txt
+          if ($LASTEXITCODE) { throw "panfrost fallback smoke test failed ($LASTEXITCODE)" }
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item $dll out\maliumd_arm64.dll
+          Copy-Item triangle.exe out\triangle.exe
+          Get-ChildItem out | Format-Table Name, Length
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nx3-maliumd-arm64
+          path: out/
+
+  maliwddm-kmd:
+    name: maliwddm.sys (ARM64)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: microsoft/setup-msbuild@v2
+        with:
+          msbuild-architecture: x64
+      - name: Build maliwddm (ARM64 Release)
+        shell: pwsh
+        run: |
+          msbuild "drivers\maliwddm\maliwddm.vcxproj" `
+            /p:Configuration=Release /p:Platform=ARM64 `
+            /p:WindowsTargetPlatformVersion=$env:WDK_VERSION `
+            /p:SignMode=Off /p:EnableInf2cat=false /m /nologo /v:minimal
+          if ($LASTEXITCODE -ne 0) { throw 'msbuild failed for maliwddm' }
+          New-Item -ItemType Directory -Force out\symbols | Out-Null
+          Get-ChildItem drivers\maliwddm -Recurse -Include maliwddm.sys,maliwddm.inf |
+            Where-Object { $_.FullName -match '\\ARM64\\Release\\' } |
+            Copy-Item -Destination out -Force
+          Copy-Item drivers\maliwddm\maliwddm.man out\ -Force
+          Get-ChildItem drivers\maliwddm -Recurse -Include maliwddm.pdb |
+            Where-Object { $_.FullName -match '\\ARM64\\Release\\' } |
+            Copy-Item -Destination out\symbols -Force
+          Get-ChildItem out | Format-Table Name, Length
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nx3-maliwddm-kmd-arm64
+          path: out/
+
+  package-and-release:
+    name: Sign bundle and publish to Release latest
+    needs: [panfrost-umd, maliwddm-kmd]
+    runs-on: windows-2022
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: nx3-maliwddm-kmd-arm64
+          path: pkg\maliwddm
+      - uses: actions/download-artifact@v4
+        with:
+          name: nx3-maliumd-arm64
+          path: umd
+      - name: Generate catalog and test-sign bundle
+        shell: pwsh
+        run: |
+          Copy-Item umd\maliumd_arm64.dll pkg\maliwddm\ -Force
+          Copy-Item umd\triangle.exe pkg\ -Force
+          Remove-Item -Recurse -Force pkg\maliwddm\symbols -ErrorAction SilentlyContinue
+
+          $kits = 'C:\Program Files (x86)\Windows Kits\10'
+          $st   = Join-Path $kits "bin\$env:WDK_VERSION\x86\signtool.exe"
+          $i2c  = Join-Path $kits "bin\$env:WDK_VERSION\x86\inf2cat.exe"
+          $iv   = (Get-ChildItem $kits -Recurse -Filter infverif.exe -ErrorAction SilentlyContinue |
+                    Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1).FullName
+          if ($iv) {
+            & $iv /v "pkg\maliwddm\maliwddm.inf"
+            if ($LASTEXITCODE) { throw "infverif failed: $LASTEXITCODE" }
+          }
+
+          & $i2c /driver:"$((Resolve-Path pkg\maliwddm).Path)" /os:10_GE_ARM64
+          if ($LASTEXITCODE) { throw "inf2cat failed: $LASTEXITCODE" }
+
+          $pw = [Guid]::NewGuid().ToString('N')
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert `
+            -Subject 'CN=nx3-woa test signing' `
+            -CertStoreLocation Cert:\CurrentUser\My `
+            -HashAlgorithm SHA256 `
+            -NotBefore (Get-Date).AddDays(-1) `
+            -NotAfter (Get-Date).AddYears(5)
+          $pfx = Join-Path $env:RUNNER_TEMP 'nx3-test.pfx'
+          Export-PfxCertificate -Cert $cert -FilePath $pfx `
+            -Password (ConvertTo-SecureString $pw -Force -AsPlainText) | Out-Null
+
+          & $st sign /fd sha256 /f $pfx /p $pw `
+            "pkg\maliwddm\maliwddm.sys" `
+            "pkg\maliwddm\maliumd_arm64.dll" `
+            "pkg\maliwddm\maliwddm.cat"
+          if ($LASTEXITCODE) { throw "signtool failed: $LASTEXITCODE" }
+
+          Export-Certificate -Cert $cert -FilePath "pkg\maliwddm\nx3-test.cer" -Type CERT | Out-Null
+          Remove-Item -Force $pfx
+          Compress-Archive -Path pkg\* -DestinationPath nx3-maliwddm-bundle-arm64.zip -Force
+          Get-ChildItem pkg\maliwddm | Format-Table Name, Length
+      - name: Upload bundle to GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = 'latest'
+          gh release view $tag --repo "${{ github.repository }}" 2>$null | Out-Null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --repo "${{ github.repository }}" --prerelease `
+              --title "NX3 WoA ($tag)" `
+              --notes "Automated EDK2 firmware and Windows 11 ARM64 driver builds for Little Magic NX3 (Amlogic S905X3)."
+          }
+          gh release upload $tag nx3-maliwddm-bundle-arm64.zip --repo "${{ github.repository }}" --clobber

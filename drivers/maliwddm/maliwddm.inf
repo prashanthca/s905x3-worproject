@@ -1,0 +1,71 @@
+;
+; maliwddm.inf - Minimal Windows 11 ARM64 WDDM driver for Little Magic NX3
+; (Amlogic S905X3, Mali-G31 MP2, ACPI\AML7093).
+;
+; Packages maliwddm.sys + Mesa 26.2 Panfrost d3d10umd (maliumd_arm64.dll)
+; running directly from the driver store (%13%). Renders on Mali-G31 and
+; copies flips into the UEFI GOP firmware framebuffer.
+;
+; SPDX-License-Identifier: GPL-2.0
+;
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = Display
+ClassGuid   = {4D36E968-E325-11CE-BFC1-08002BE10318}
+Provider    = %ProviderName%
+DriverVer   = ; set by stampinf during build
+CatalogFile = maliwddm.cat
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+maliwddm.sys      = 1
+maliwddm.man      = 1
+maliumd_arm64.dll = 1
+
+[Manufacturer]
+%ProviderName% = Standard,NTARM64.10.0...22000
+
+[Standard.NTARM64.10.0...22000]
+%MW.DeviceDescG31% = MW_Inst,ACPI\AML7093
+
+[MW_Inst]
+FeatureScore = F9
+CopyFiles = MW_CopyFiles
+AddReg = MW_Settings
+
+[MW_CopyFiles]
+maliwddm.sys
+maliwddm.man
+maliumd_arm64.dll
+
+[MW_Settings]
+HKR,,UserModeDriverName,%REG_MULTI_SZ%,%13%\maliumd_arm64.dll,%13%\maliumd_arm64.dll,%13%\maliumd_arm64.dll,%13%\maliumd_arm64.dll
+HKR,,InstalledDisplayDrivers,%REG_MULTI_SZ%,maliumd_arm64
+HKLM,"SYSTEM\CurrentControlSet\Control\GraphicsDrivers\Scheduler",EnablePreemption,%REG_DWORD%,0
+
+[MW_Inst.Services]
+AddService = maliwddm,0x00000002,MW_Service
+
+[MW_Service]
+DisplayName    = %MW.SvcDesc%
+ServiceType    = 1 ; SERVICE_KERNEL_DRIVER
+StartType      = 3 ; SERVICE_DEMAND_START
+ErrorControl   = 0 ; SERVICE_ERROR_IGNORE
+ServiceBinary  = %13%\maliwddm.sys
+LoadOrderGroup = Video
+
+[Strings]
+ProviderName     = "nx3-woa"
+DiskName         = "Amlogic S905X3 Mali-G31 WDDM driver"
+MW.DeviceDescG31 = "Amlogic S905X3 Mali-G31 MP2 (WDDM)"
+MW.SvcDesc       = "Amlogic S905X3 Mali-G31 WDDM driver"
+REG_DWORD        = 0x00010001
+REG_SZ           = 0x00000000
+REG_MULTI_SZ     = 0x00010000
